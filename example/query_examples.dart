@@ -313,7 +313,7 @@ void main() async {
     final avgAge = await cocobase.aggregateDocuments(
       'users',
       field: 'age',
-      operation: 'avg',
+      operation: AggregateOperation.avg,
       queryBuilder: QueryBuilder().where('status', 'active'),
     );
     debugPrint('Average age: ${avgAge.result}');

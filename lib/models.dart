@@ -273,29 +273,28 @@ class TokenResponse {
 class AppUser {
   final String id;
   final String email;
-  final Map<String, dynamic>? data;
+  final Map<String, dynamic> data;
+  final List<String>? roles;
   final DateTime createdAt;
   final DateTime updatedAt;
 
   AppUser({
     required this.id,
     required this.email,
-    this.data,
+    required this.data,
+    this.roles,
     required this.createdAt,
     required this.updatedAt,
   });
 
   factory AppUser.fromJson(Map<String, dynamic> json) {
     return AppUser(
-      id: json['id'] ?? json['_id'] ?? '',
-      email: json['email'] ?? '',
-      data: json['data'],
-      createdAt: json['created_at'] != null
-          ? DateTime.parse(json['created_at'].toString())
-          : DateTime.now(),
-      updatedAt: json['updated_at'] != null
-          ? DateTime.parse(json['updated_at'].toString())
-          : DateTime.now(),
+      id: json['id'] as String,
+      email: json['email'] as String,
+      data: json['data'] as Map<String, dynamic>? ?? {},
+      roles: (json['roles'] as List<dynamic>?)?.cast<String>(),
+      createdAt: DateTime.parse(json['created_at'] as String),
+      updatedAt: DateTime.parse(json['updated_at'] as String),
     );
   }
 
@@ -304,6 +303,7 @@ class AppUser {
       'id': id,
       'email': email,
       'data': data,
+      if (roles != null) 'roles': roles,
       'created_at': createdAt.toIso8601String(),
       'updated_at': updatedAt.toIso8601String(),
     };
@@ -323,3 +323,58 @@ class Connection {
     required this.close,
   });
 }
+
+
+// Add this to your existing models.dart file
+
+/// Response containing a list of users from auth collection
+class AppUserList {
+  /// Array of user objects
+  final List<AppUser> data;
+  
+  /// Total number of users matching the query
+  final int total;
+  
+  /// Limit used for this query
+  final int limit;
+  
+  /// Offset used for this query
+  final int offset;
+  
+  /// Whether there are more users beyond this page
+  final bool hasMore;
+
+  AppUserList({
+    required this.data,
+    required this.total,
+    required this.limit,
+    required this.offset,
+    required this.hasMore,
+  });
+
+  factory AppUserList.fromJson(Map<String, dynamic> json) {
+    return AppUserList(
+      data: (json['data'] as List<dynamic>?)
+              ?.map((user) => AppUser.fromJson(user as Map<String, dynamic>))
+              .toList() ??
+          [],
+      total: json['total'] as int? ?? 0,
+      limit: json['limit'] as int? ?? 0,
+      offset: json['offset'] as int? ?? 0,
+      hasMore: json['has_more'] as bool? ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'data': data.map((user) => user.toJson()).toList(),
+      'total': total,
+      'limit': limit,
+      'offset': offset,
+      'has_more': hasMore,
+    };
+  }
+}
+
+
+typedef VoidCallback = void Function();

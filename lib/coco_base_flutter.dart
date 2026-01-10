@@ -3,16 +3,24 @@ library;
 import 'dart:convert';
 import 'package:coco_base_flutter/query.dart';
 import 'package:coco_base_flutter/models.dart';
+import 'package:coco_base_flutter/auth.dart';
+import 'package:coco_base_flutter/enums.dart';
+import 'package:coco_base_flutter/functions.dart';
+import 'package:coco_base_flutter/realtime.dart';
 import 'package:dio/dio.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 export 'package:coco_base_flutter/query.dart';
 export 'package:coco_base_flutter/models.dart';
+export 'package:coco_base_flutter/auth.dart';
+export 'package:coco_base_flutter/enums.dart';
+export 'package:coco_base_flutter/functions.dart';
+export 'package:coco_base_flutter/realtime.dart';
 
-// Authstore
+// AuthStore
 /// ALLOWS USER TO IMPLEMENT CUSTOM AUTH STORAGE MECHANISMS
 class AuthStore {
-  Function(void) setToken;
+  Function(String) setToken;
   Future<String?> Function() getToken;
 
   AuthStore({required this.setToken, required this.getToken});
@@ -21,36 +29,69 @@ class AuthStore {
 // Config
 class CocobaseConfig {
   final String apiKey;
+  final String? projectId;
   final String? baseUrl;
   final AuthStore? authStore;
-  CocobaseConfig({required this.apiKey, this.baseUrl, this.authStore});
+
+  CocobaseConfig({
+    required this.apiKey,
+    this.projectId,
+    this.baseUrl,
+    this.authStore,
+  });
 }
 
 // Utils
 const String DEFAULT_BASEURL = 'https://api.cocobase.buzz';
 
-Map<String, dynamic> mergeUserData(
-  Map<String, dynamic> existing,
-  Map<String, dynamic> updates,
-) {
-  final merged = Map<String, dynamic>.from(existing);
-  updates.forEach((key, value) {
-    merged[key] = value;
-  });
-  return merged;
-}
-
-// Main Cocobase class
+/// Main Cocobase client for interacting with the Cocobase backend API.
+///
+/// Provides methods for:
+/// - Document CRUD operations (Create, Read, Update, Delete)
+/// - User authentication and management (via `db.auth`)
+/// - File uploads
+/// - Real-time data synchronization
+/// - Cloud functions execution
+/// - Batch operations
+/// - Advanced querying and aggregations
+///
+/// Example:
+/// ```dart
+/// // Initialize the client
+/// final db = Cocobase(CocobaseConfig(
+///   apiKey: 'your-api-key',
+///   projectId: 'your-project-id'
+/// ));
+///
+/// // Create a document
+/// await db.createDocument('users', {'name': 'John Doe'});
+///
+/// // Query documents
+/// final users = await db.listDocuments('users',
+///   filters: {'status': 'active'});
+/// ```
 class Cocobase {
   final String baseURL;
   String? apiKey;
-  String? _token;
-  AppUser? user;
+  final String? projectId;
   late final Dio _dio;
   final CocobaseConfig config;
+
+  /// Authentication handler - use `db.auth.login()`, `db.auth.register()`, etc.
+  late final AuthHandler auth;
+
+  /// Cloud functions handler - use `db.functions.execute()`, `db.functions.get()`, etc.
+  late final CloudFunction functions;
+
+  /// Realtime helper factories for WebSocket connections
+  ///
+  /// Use `db.realtime.collection()`, `db.realtime.broadcast()`, `db.realtime.room()`, or `db.realtime.listRooms()`
+  late final RealtimeHelpers realtime;
+
   Cocobase(CocobaseConfig config)
     : baseURL = config.baseUrl ?? DEFAULT_BASEURL,
       apiKey = config.apiKey,
+      projectId = config.projectId,
       config = config {
     _dio = Dio(
       BaseOptions(
@@ -61,6 +102,23 @@ class Cocobase {
       ),
     );
 
+    // Initialize auth handler
+    auth = AuthHandler(
+      baseURL: baseURL,
+      apiKey: apiKey,
+      authStore: config.authStore,
+      dio: _dio,
+    );
+
+    // Initialize cloud functions handler
+    functions = CloudFunction(
+      config.projectId ?? '',
+      () => auth.getToken() ?? '',
+    );
+
+    // Initialize realtime helpers
+    realtime = RealtimeHelpers(apiKey: apiKey ?? '', baseURL: baseURL);
+
     // Add interceptors for auth and API key
     _dio.interceptors.add(
       InterceptorsWrapper(
@@ -68,14 +126,115 @@ class Cocobase {
           if (apiKey != null) {
             options.headers['x-api-key'] = apiKey;
           }
-          if (_token != null) {
-            options.headers['Authorization'] = 'Bearer $_token';
+          final token = auth.getToken();
+          if (token != null) {
+            options.headers['Authorization'] = 'Bearer $token';
           }
           handler.next(options);
         },
       ),
     );
   }
+
+  // ============================================================================
+  // DEPRECATED AUTH METHODS - Use db.auth.* instead
+  // ============================================================================
+
+  /// @deprecated Use `db.auth.getToken()` instead
+  @Deprecated('Use db.auth.getToken() instead')
+  String? getToken() => auth.getToken();
+
+  /// @deprecated Use `db.auth.getUser()` instead
+  @Deprecated('Use db.auth.getUser() instead')
+  AppUser? get user => auth.getUser();
+
+  /// @deprecated Use `db.auth.setToken()` instead
+  @Deprecated('Use db.auth.setToken() instead')
+  Future<void> setToken(String token) => auth.setToken(token);
+
+  /// @deprecated Use `db.auth.initAuth()` instead
+  @Deprecated('Use db.auth.initAuth() instead')
+  Future<void> initAuth() => auth.initAuth();
+
+  /// @deprecated Use `db.auth.login()` instead
+  @Deprecated('Use db.auth.login() instead')
+  Future<void> login(String email, String password) =>
+      auth.login(email, password);
+
+  /// @deprecated Use `db.auth.register()` instead
+  @Deprecated('Use db.auth.register() instead')
+  Future<void> register(
+    String email,
+    String password, {
+    Map<String, dynamic>? data,
+  }) => auth.register(email, password, data: data);
+
+  /// @deprecated Use `db.auth.registerWithFiles()` instead
+  @Deprecated('Use db.auth.registerWithFiles() instead')
+  Future<AppUser> registerWithFiles(
+    String email,
+    String password, {
+    Map<String, dynamic>? data,
+    Map<String, dynamic>? files,
+  }) => auth.registerWithFiles(email, password, data: data, files: files);
+
+  /// @deprecated Use `db.auth.loginWithGoogle()` instead
+  @Deprecated('Use db.auth.loginWithGoogle() instead')
+  Future<AppUser> loginWithGoogle(
+    String idToken, {
+    AuthPlatform platform = AuthPlatform.web,
+  }) => auth.loginWithGoogle(idToken, platform: platform);
+
+  /// @deprecated Use `db.auth.logout()` instead
+  @Deprecated('Use db.auth.logout() instead')
+  void logout() => auth.logout();
+
+  /// @deprecated Use `db.auth.isAuthenticated()` instead
+  @Deprecated('Use db.auth.isAuthenticated() instead')
+  bool isAuthenticated() => auth.isAuthenticated();
+
+  /// @deprecated Use `db.auth.getCurrentUser()` instead
+  @Deprecated('Use db.auth.getCurrentUser() instead')
+  Future<AppUser> getCurrentUser() => auth.getCurrentUser();
+
+  /// @deprecated Use `db.auth.updateUser()` instead
+  @Deprecated('Use db.auth.updateUser() instead')
+  Future<AppUser> updateUser({
+    Map<String, dynamic>? data,
+    String? email,
+    String? password,
+  }) => auth.updateUser(data: data, email: email, password: password);
+
+  /// @deprecated Use `db.auth.updateUserWithFiles()` instead
+  @Deprecated('Use db.auth.updateUserWithFiles() instead')
+  Future<AppUser> updateUserWithFiles({
+    Map<String, dynamic>? data,
+    String? email,
+    String? password,
+    Map<String, dynamic>? files,
+  }) => auth.updateUserWithFiles(
+    data: data,
+    email: email,
+    password: password,
+    files: files,
+  );
+
+  /// @deprecated Use `db.auth.hasRole()` instead
+  @Deprecated('Use db.auth.hasRole() instead')
+  bool hasRole(String role) => auth.hasRole(role);
+
+  /// @deprecated Use `db.auth.listUsers()` instead
+  @Deprecated('Use db.auth.listUsers() instead')
+  Future<AppUserList> listUsers({QueryBuilder? queryBuilder}) =>
+      auth.listUsers(queryBuilder: queryBuilder);
+
+  /// @deprecated Use `db.auth.getUserById()` instead
+  @Deprecated('Use db.auth.getUserById() instead')
+  Future<AppUser> getUserById(String userId) => auth.getUserById(userId);
+
+  // ============================================================================
+  // INTERNAL REQUEST HELPER
+  // ============================================================================
 
   Future<T> _request<T>(
     String method,
@@ -123,22 +282,6 @@ class Cocobase {
     }
   }
 
-  Future<String> uploadFileFromPath({
-    required String filepath,
-    String? fileName,
-  }) async {
-    final formData = FormData.fromMap({
-      'file': await MultipartFile.fromFile(filepath, filename: fileName),
-    });
-    final response = await _request(
-      'POST',
-      "/collections/file",
-      body: formData,
-    );
-
-    return response['url'];
-  }
-
   String _getErrorSuggestion(int status, String method) {
     switch (status) {
       case 401:
@@ -154,6 +297,27 @@ class Cocobase {
       default:
         return 'Check the API documentation and verify your request format';
     }
+  }
+
+  // ============================================================================
+  // FILE UPLOAD HELPER
+  // ============================================================================
+
+  /// Upload a file from a file path
+  Future<String> uploadFileFromPath({
+    required String filepath,
+    String? fileName,
+  }) async {
+    final formData = FormData.fromMap({
+      'file': await MultipartFile.fromFile(filepath, filename: fileName),
+    });
+    final response = await _request(
+      'POST',
+      "/collections/file",
+      body: formData,
+    );
+
+    return response['url'];
   }
 
   // ============================================================================
@@ -206,31 +370,10 @@ class Cocobase {
   }
 
   // ============================================================================
-  // DOCUMENTS MANAGEMENT
+  // DOCUMENTS CRUD
   // ============================================================================
 
-  /// Fetch a single document with optional relationship population
-  ///
-  /// [T] is the type of data in the document
-  /// [converter] is optional - use it to convert Map data to your custom type.
-  /// If not provided, tries to use a registered converter from [CocobaseConverters].
-  ///
-  /// Example 1 - With explicit converter:
-  /// ```dart
-  /// final book = await db.getDocument<Book>("books", "doc-id",
-  ///   converter: Book.fromJson);
-  /// print(book.data.title);  // Type-safe!
-  /// ```
-  ///
-  /// Example 2 - With auto-registered converter (recommended):
-  /// ```dart
-  /// // Register once (in main or app initialization)
-  /// CocobaseConverters.register<Book>(Book.fromJson);
-  ///
-  /// // Use without passing converter everywhere
-  /// final book = await db.getDocument<Book>("books", "doc-id");
-  /// print(book.data.title);  // Type-safe!
-  /// ```
+  /// Get a single document by ID
   Future<Document<T>> getDocument<T>(
     String collection,
     String docId, {
@@ -247,7 +390,6 @@ class Cocobase {
     final response = await _request<Map<String, dynamic>>('GET', path);
     final doc = Document<Map<String, dynamic>>.fromJson(response);
 
-    // Try to get converter: explicit parameter, then registry, then return as-is
     final finalConverter = converter ?? CocobaseConverters.get<T>();
 
     if (finalConverter == null) {
@@ -260,7 +402,6 @@ class Cocobase {
       );
     }
 
-    // If converter found (explicit or from registry), convert the data
     return Document<T>(
       id: doc.id,
       collection: doc.collection,
@@ -274,13 +415,52 @@ class Cocobase {
   Future<Document<T>> createDocument<T>(String collection, T data) async {
     final response = await _request<Map<String, dynamic>>(
       'POST',
-      '/collections/$collection/documents',
+      '/collections/documents?collection=$collection',
       body: data,
     );
     return Document<T>.fromJson(response);
   }
 
-  /// Update a document
+  /// Create a document with file uploads
+  Future<Document<T>> createDocumentWithFiles<T>(
+    String collection,
+    T data,
+    Map<String, dynamic> files,
+  ) async {
+    final formData = FormData();
+
+    // Add JSON data
+    formData.fields.add(MapEntry('data', jsonEncode(data)));
+
+    // Add files
+    for (final entry in files.entries) {
+      final fieldName = entry.key;
+      final fileValue = entry.value;
+
+      if (fileValue is List) {
+        for (final file in fileValue) {
+          if (file is MultipartFile) {
+            formData.files.add(MapEntry(fieldName, file));
+          }
+        }
+      } else if (fileValue is MultipartFile) {
+        formData.files.add(MapEntry(fieldName, fileValue));
+      }
+    }
+
+    final response = await _dio.post(
+      '/collections/documents?collection=$collection',
+      data: formData,
+    );
+
+    if (response.statusCode != 200 && response.statusCode != 201) {
+      throw Exception('File upload failed: ${response.data}');
+    }
+
+    return Document<T>.fromJson(response.data);
+  }
+
+  /// Update an existing document
   Future<Document<T>> updateDocument<T>(
     String collection,
     String docId,
@@ -294,6 +474,50 @@ class Cocobase {
     return Document<T>.fromJson(response);
   }
 
+  /// Update a document with file uploads
+  Future<Document<T>> updateDocumentWithFiles<T>(
+    String collection,
+    String docId, {
+    Map<String, dynamic>? data,
+    Map<String, dynamic>? files,
+  }) async {
+    final formData = FormData();
+
+    // Add data if provided
+    if (data != null) {
+      formData.fields.add(MapEntry('data', jsonEncode(data)));
+    }
+
+    // Add files if provided
+    if (files != null) {
+      for (final entry in files.entries) {
+        final fieldName = entry.key;
+        final fileValue = entry.value;
+
+        if (fileValue is List) {
+          for (final file in fileValue) {
+            if (file is MultipartFile) {
+              formData.files.add(MapEntry(fieldName, file));
+            }
+          }
+        } else if (fileValue is MultipartFile) {
+          formData.files.add(MapEntry(fieldName, fileValue));
+        }
+      }
+    }
+
+    final response = await _dio.patch(
+      '/collections/$collection/documents/$docId',
+      data: formData,
+    );
+
+    if (response.statusCode != 200) {
+      throw Exception('File upload failed: ${response.data}');
+    }
+
+    return Document<T>.fromJson(response.data);
+  }
+
   /// Delete a document
   Future<Map<String, bool>> deleteDocument(
     String collection,
@@ -305,49 +529,13 @@ class Cocobase {
     );
   }
 
-  /// List documents with optional QueryBuilder or simple filter map
-  ///
-  /// [T] is the type of data in each document
-  /// [queryBuilder] - Use for complex queries with multiple operators
-  /// [filters] - Simple alternative: pass filters as a Map (uses __gt, __lt, __contains, etc.)
-  /// [converter] is optional - use it to convert Map data to your custom type
-  ///
-  /// Example 1: No filters (returns all documents)
-  /// ```dart
-  /// final docs = await db.listDocuments("books");
-  /// print(docs[0].data['title']);
-  /// ```
-  ///
-  /// Example 2: Simple filters as Map (easiest for beginners)
-  /// ```dart
-  /// final books = await db.listDocuments<Book>("books",
-  ///   filters: {'status': 'published', 'rating__gt': 4});
-  /// print(books[0].data.title);
-  /// ```
-  ///
-  /// Example 3: QueryBuilder for complex queries
-  /// ```dart
-  /// final books = await db.listDocuments<Book>("books",
-  ///   queryBuilder: QueryBuilder()
-  ///     .where('status', 'published')
-  ///     .whereGreaterThan('rating', 4)
-  ///     .limit(10));
-  /// ```
-  ///
-  /// Example 4: With auto-registered converter (recommended)
-  /// ```dart
-  /// CocobaseConverters.register<Book>(Book.fromJson);
-  /// final books = await db.listDocuments<Book>("books",
-  ///   filters: {'status': 'published'});
-  /// print(books[0].data.title);  // Type-safe!
-  /// ```
+  /// List documents with filtering and pagination
   Future<List<Document<T>>> listDocuments<T>(
     String collection, {
     QueryBuilder? queryBuilder,
     Map<String, dynamic>? filters,
     T Function(Map<String, dynamic>)? converter,
   }) async {
-    // If filters map is provided, convert to QueryBuilder
     final finalBuilder = filters != null
         ? QueryBuilder().whereAll(filters)
         : queryBuilder;
@@ -362,11 +550,8 @@ class Cocobase {
 
     return response.map((json) {
       final doc = Document<Map<String, dynamic>>.fromJson(json);
-
-      // Try to get converter from parameter, then from registry
       final finalConverter = converter ?? CocobaseConverters.get<T>();
 
-      // If no converter provided or found, return as-is with dynamic data
       if (finalConverter == null) {
         return Document<T>(
           id: doc.id,
@@ -377,7 +562,6 @@ class Cocobase {
         );
       }
 
-      // Convert the data using the converter
       return Document<T>(
         id: doc.id,
         collection: doc.collection,
@@ -393,78 +577,56 @@ class Cocobase {
   // ============================================================================
 
   /// Batch create multiple documents
-  Future<BatchCreateResponse<T>> batchCreateDocuments<T>(
+  Future<List<Document<T>>> createDocuments<T>(
     String collection,
     List<Map<String, dynamic>> documents,
   ) async {
-    final response = await _request<Map<String, dynamic>>(
+    final response = await _request<List<dynamic>>(
       'POST',
       '/collections/$collection/batch/documents/create',
       body: {'documents': documents},
       useDataKey: false,
     );
-    return BatchCreateResponse<T>.fromJson(response);
+    return response.map((json) => Document<T>.fromJson(json)).toList();
   }
 
-  /// Batch update multiple documents by ID
-  Future<BatchUpdateResponse> batchUpdateDocuments(
+  /// Batch update multiple documents
+  Future<List<Document<T>>> updateDocuments<T>(
     String collection,
-    List<Map<String, dynamic>> updates,
+    Map<String, Map<String, dynamic>> updates,
   ) async {
-    final response = await _request<Map<String, dynamic>>(
-      'PATCH',
+    final response = await _request<List<dynamic>>(
+      'POST',
       '/collections/$collection/batch/documents/update',
       body: {'updates': updates},
       useDataKey: false,
     );
-    return BatchUpdateResponse.fromJson(response);
+    return response.map((json) => Document<T>.fromJson(json)).toList();
   }
 
-  /// Batch delete multiple documents by ID
-  Future<BatchDeleteResponse> batchDeleteDocuments(
+  /// Batch delete multiple documents
+  Future<Map<String, dynamic>> deleteDocuments(
     String collection,
-    List<String> ids,
+    List<String> docIds,
   ) async {
-    final response = await _request<Map<String, dynamic>>(
-      'DELETE',
+    return await _request<Map<String, dynamic>>(
+      'POST',
       '/collections/$collection/batch/documents/delete',
-      body: {'ids': ids},
+      body: {'document_ids': docIds},
       useDataKey: false,
     );
-    return BatchDeleteResponse.fromJson(response);
   }
 
   // ============================================================================
   // ADVANCED QUERY FEATURES
   // ============================================================================
 
-  /// Count documents matching the query
-  ///
-  /// [queryBuilder] - For complex queries with multiple operators
-  /// [filters] - Simple alternative: pass filters as a Map
-  ///
-  /// Example 1: Count all documents
-  /// ```dart
-  /// final count = await db.countDocuments("books");
-  /// ```
-  ///
-  /// Example 2: Count with filters map
-  /// ```dart
-  /// final count = await db.countDocuments("books",
-  ///   filters: {'status': 'published', 'rating__gt': 4});
-  /// ```
-  ///
-  /// Example 3: Count with QueryBuilder
-  /// ```dart
-  /// final count = await db.countDocuments("books",
-  ///   queryBuilder: QueryBuilder().where('status', 'published'));
-  /// ```
+  /// Count documents matching filters
   Future<CountResponse> countDocuments(
     String collection, {
     QueryBuilder? queryBuilder,
     Map<String, dynamic>? filters,
   }) async {
-    // If filters map is provided, convert to QueryBuilder
     final finalBuilder = filters != null
         ? QueryBuilder().whereAll(filters)
         : queryBuilder;
@@ -481,16 +643,11 @@ class Cocobase {
 
   /// Aggregate documents (sum, avg, min, max)
   ///
-  /// [field] - The field to aggregate on
-  /// [operation] - One of: 'sum', 'avg', 'min', 'max'
-  /// [queryBuilder] - For complex filtering
-  /// [filters] - Simple alternative: pass filters as a Map
-  ///
   /// Example 1: Sum with filters map
   /// ```dart
   /// final result = await db.aggregateDocuments("books",
   ///   field: 'price',
-  ///   operation: 'sum',
+  ///   operation: AggregateOperation.sum,
   ///   filters: {'status': 'published'});
   /// print(result.value);  // Total price
   /// ```
@@ -499,22 +656,21 @@ class Cocobase {
   /// ```dart
   /// final result = await db.aggregateDocuments("books",
   ///   field: 'rating',
-  ///   operation: 'avg',
+  ///   operation: AggregateOperation.avg,
   ///   queryBuilder: QueryBuilder().whereGreaterThan('votes', 10));
   /// ```
   Future<AggregateResponse> aggregateDocuments(
     String collection, {
     required String field,
-    required String operation,
+    required AggregateOperation operation,
     QueryBuilder? queryBuilder,
     Map<String, dynamic>? filters,
   }) async {
-    // If filters map is provided, convert to QueryBuilder
     final finalBuilder = filters != null
         ? QueryBuilder().whereAll(filters)
         : queryBuilder;
 
-    String queryStr = 'field=$field&operation=$operation';
+    String queryStr = 'field=$field&operation=${operation.value}';
 
     if (finalBuilder != null) {
       final builderQuery = finalBuilder.build();
@@ -529,31 +685,12 @@ class Cocobase {
   }
 
   /// Group documents by field value
-  ///
-  /// [field] - The field to group by
-  /// [queryBuilder] - For complex filtering
-  /// [filters] - Simple alternative: pass filters as a Map
-  ///
-  /// Example 1: Group with filters map
-  /// ```dart
-  /// final result = await db.groupByField("orders",
-  ///   field: 'status',
-  ///   filters: {'year': 2024});
-  /// ```
-  ///
-  /// Example 2: Group with QueryBuilder
-  /// ```dart
-  /// final result = await db.groupByField("orders",
-  ///   field: 'status',
-  ///   queryBuilder: QueryBuilder().whereGreaterThan('total', 100));
-  /// ```
   Future<GroupByResponse> groupByField(
     String collection, {
     required String field,
     QueryBuilder? queryBuilder,
     Map<String, dynamic>? filters,
   }) async {
-    // If filters map is provided, convert to QueryBuilder
     final finalBuilder = filters != null
         ? QueryBuilder().whereAll(filters)
         : queryBuilder;
@@ -582,12 +719,24 @@ class Cocobase {
   }
 
   /// Export collection data
+  ///
+  /// Example:
+  /// ```dart
+  /// // Export as JSON
+  /// final data = await db.exportCollection("books",
+  ///   format: ExportFormat.json);
+  ///
+  /// // Export as CSV with populated relationships
+  /// final csv = await db.exportCollection("books",
+  ///   format: ExportFormat.csv,
+  ///   populate: ['author', 'publisher']);
+  /// ```
   Future<dynamic> exportCollection(
     String collection, {
-    String format = 'json',
+    ExportFormat format = ExportFormat.json,
     List<String>? populate,
   }) async {
-    String queryStr = 'format=$format';
+    String queryStr = 'format=${format.value}';
 
     if (populate != null && populate.isNotEmpty) {
       final populateParams = populate.map((p) => 'populate=$p').join('&');
@@ -598,247 +747,69 @@ class Cocobase {
     final response = await _request('GET', path);
     return response;
   }
+}
 
-  // ============================================================================
-  // LEGACY DOCUMENT METHODS (Kept for backward compatibility)
-  // ============================================================================
+/// Helper class for realtime WebSocket connections
+///
+/// Example:
+/// ```dart
+/// // Watch a collection
+/// final watcher = db.realtime.collection('books');
+/// watcher.onCreate((data) => print('New book: $data'));
+/// watcher.connect();
+///
+/// // Project broadcast
+/// final broadcast = db.realtime.broadcast(userId: 'user-123');
+/// broadcast.onMessage((data) => print('Message: $data'));
+/// broadcast.connect();
+///
+/// // Room chat
+/// final room = db.realtime.room('room-123', userId: 'user-123');
+/// room.on('message', (data) => print('Chat: $data'));
+/// room.create(roomTitle: 'My Room');
+/// ```
+class RealtimeHelpers {
+  final String apiKey;
+  final String baseURL;
 
-  // ============================================================================
-  // AUTHENTICATION
-  // ============================================================================
+  RealtimeHelpers({required this.apiKey, required this.baseURL});
 
-  /// Initialize authentication from local storage
-  Future<void> initAuth() async {
-    final token = await config.authStore?.getToken();
-
-    if (token != null) {
-      _token = token;
-      await getCurrentUser();
-    } else {
-      _token = null;
-    }
-  }
-
-  /// Set authentication token
-  Future<void> setToken(String token) async {
-    _token = token;
-    config.authStore?.setToken(token);
-  }
-
-  /// Login with email and password
-  Future<void> login(String email, String password) async {
-    try {
-      final response = await _request<Map<String, dynamic>>(
-        'POST',
-        '/auth-collections/login',
-        body: {'email': email, 'password': password},
-        useDataKey: false,
-      );
-
-      final tokenResponse = TokenResponse.fromJson(response);
-      if (tokenResponse.accessToken.isNotEmpty) {
-        _token = tokenResponse.accessToken;
-        await setToken(_token!);
-
-        // Fetch user info after successful login
-        try {
-          user = await getCurrentUser();
-        } catch (e) {
-          // If getCurrentUser fails, continue anyway - user is logged in
-        }
-      } else {
-        throw Exception('No access token received from server');
-      }
-    } catch (e) {
-      rethrow;
-    }
-  }
-
-  /// Register a new user
-  Future<void> register(
-    String email,
-    String password, {
-    Map<String, dynamic>? data,
-  }) async {
-    try {
-      final response = await _request<Map<String, dynamic>>(
-        'POST',
-        '/auth-collections/signup',
-        body: {'email': email, 'password': password, 'data': data},
-        useDataKey: false,
-      );
-
-      final tokenResponse = TokenResponse.fromJson(response);
-      _token = tokenResponse.accessToken;
-      await setToken(_token!);
-
-      // Fetch user info after successful registration
-      try {
-        await getCurrentUser();
-      } catch (e) {
-        // If getCurrentUser fails, continue anyway - user is registered
-      }
-    } catch (e) {
-      rethrow;
-    }
-  }
-
-  /// Logout the current user
-  void logout() {
-    _token = null;
-  }
-
-  /// Check if user is authenticated
-  bool isAuthenticated() {
-    return _token != null;
-  }
-
-  /// Get the current authenticated user
-  Future<AppUser> getCurrentUser() async {
-    if (_token == null) {
-      throw Exception('User is not authenticated');
-    }
-
-    final response = await _request<Map<String, dynamic>>(
-      'GET',
-      '/auth-collections/user',
-    );
-    if (response.isEmpty) {
-      throw Exception('Failed to fetch current user');
-    }
-
-    user = AppUser.fromJson(response);
-    return user!;
-  }
-
-  /// Update the current user's information
-  Future<AppUser> updateUser({
-    Map<String, dynamic>? data,
-    String? email,
-    String? password,
-  }) async {
-    if (_token == null) {
-      throw Exception('User is not authenticated');
-    }
-
-    final Map<String, dynamic> body = {};
-    if (data != null) {
-      body['data'] = mergeUserData(user?.data ?? {}, data);
-    }
-    if (email != null) body['email'] = email;
-    if (password != null) body['password'] = password;
-
-    final response = await _request<Map<String, dynamic>>(
-      'PATCH',
-      '/auth-collections/user',
-      body: body,
-      useDataKey: false,
-    );
-
-    user = AppUser.fromJson(response);
-    return user!;
-  }
-
-  // ============================================================================
-  // REALTIME FEATURES
-  // ============================================================================
-
-  /// Watch a collection for real-time updates via WebSocket
-  ///
-  /// Establishes a persistent WebSocket connection to receive live events
-  /// when documents in the collection are created, updated, or deleted.
-  ///
-  /// **Parameters:**
-  /// - `collection` - Name of the collection to watch (required)
-  /// - `onEvent` - Callback function called when events occur (required)
-  ///   - Receives `{'event': 'string', 'data': Map<String, dynamic>}`
-  /// - `connectionName` - Optional name for this connection (for debugging)
-  /// - `onConnected` - Optional callback when connection established
-  /// - `onConnectionError` - Optional callback when connection fails
-  ///
-  /// **Returns:** `Connection` object - save this to close the connection later
-  ///
-  /// **Example:**
-  /// ```dart
-  /// // Simple usage
-  /// final conn = db.watchCollection("books", (event) {
-  ///   print('Event: ${event['event']}');
-  ///   print('Data: ${event['data']}');
-  /// });
-  ///
-  /// // With all options
-  /// final conn = db.watchCollection(
-  ///   "books",
-  ///   (event) {
-  ///     if (event['event'] == 'create') {
-  ///       print('New book: ${event['data']}');
-  ///     }
-  ///   },
-  ///   connectionName: 'books-watcher',
-  ///   onConnected: () => print('✅ Connected'),
-  ///   onConnectionError: () => print('❌ Error'),
-  /// );
-  ///
-  /// // Close when done
-  /// db.closeConnection(conn);
-  /// ```
-  Connection watchCollection(
-    String collection,
-    Function(Map<String, dynamic>) onEvent, {
-    String? connectionName,
-    Function()? onConnected,
-    Function()? onConnectionError,
+  /// Create a collection watcher
+  CollectionWatcher collection(
+    String collectionName, {
+    Map<String, dynamic>? filters,
   }) {
-    final wsUrl =
-        '${baseURL.replaceAll('http', 'ws')}/realtime/collections/$collection';
-    final channel = WebSocketChannel.connect(Uri.parse(wsUrl));
-
-    bool isClosed = false;
-
-    channel.stream.listen(
-      (message) {
-        final data = jsonDecode(message);
-        onEvent({'event': data['event'], 'data': data['data']});
-      },
-      onError: (error) {
-        if (onConnectionError != null) onConnectionError();
-      },
-      onDone: () {
-        isClosed = true;
-      },
-    );
-
-    // Send API key after connection
-    channel.sink.add(jsonEncode({'api_key': apiKey}));
-
-    if (onConnected != null) onConnected();
-
-    return Connection(
-      socket: channel,
-      name: connectionName ?? 'watch-$collection',
-      closed: isClosed,
-      close: () {
-        if (!isClosed) {
-          channel.sink.close();
-          isClosed = true;
-        }
-      },
+    return CollectionWatcher(
+      collectionName,
+      apiKey,
+      filters: filters,
+      baseURL: baseURL,
     );
   }
 
-  /// Close a real-time connection
-  ///
-  /// Call this when you're done watching a collection to clean up
-  /// the WebSocket connection and free resources.
-  ///
-  /// **Example:**
-  /// ```dart
-  /// final conn = await db.watchCollection("books", (event) { ... });
-  ///
-  /// // Later, when done:
-  /// db.closeConnection(conn);
-  /// ```
-  void closeConnection(Connection connection) {
-    connection.close();
+  /// Create a project broadcast
+  ProjectBroadcast broadcast({String? userId, String? userName}) {
+    return ProjectBroadcast(
+      apiKey,
+      userId: userId,
+      userName: userName,
+      baseURL: baseURL,
+    );
+  }
+
+  /// Create a room chat
+  RoomChat room(String roomId, {String? userId, String? userName}) {
+    return RoomChat(
+      roomId,
+      apiKey,
+      userId: userId,
+      userName: userName,
+      baseURL: baseURL,
+    );
+  }
+
+  /// List all available rooms
+  Future<List<dynamic>> listAllRooms() {
+    return listRooms(apiKey, baseURL: baseURL);
   }
 }
