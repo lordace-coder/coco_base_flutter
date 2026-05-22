@@ -5,17 +5,19 @@ import 'package:coco_base_flutter/query.dart';
 import 'package:coco_base_flutter/models.dart';
 import 'package:coco_base_flutter/auth.dart';
 import 'package:coco_base_flutter/enums.dart';
+import 'package:coco_base_flutter/errors.dart';
 import 'package:coco_base_flutter/functions.dart';
 import 'package:coco_base_flutter/realtime.dart';
 import 'package:dio/dio.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 
 export 'package:coco_base_flutter/query.dart';
 export 'package:coco_base_flutter/models.dart';
 export 'package:coco_base_flutter/auth.dart';
 export 'package:coco_base_flutter/enums.dart';
+export 'package:coco_base_flutter/errors.dart';
 export 'package:coco_base_flutter/functions.dart';
 export 'package:coco_base_flutter/realtime.dart';
+export 'package:coco_base_flutter/widgets.dart';
 
 // AuthStore
 /// ALLOWS USER TO IMPLEMENT CUSTOM AUTH STORAGE MECHANISMS
@@ -33,16 +35,20 @@ class CocobaseConfig {
   final String? baseUrl;
   final AuthStore? authStore;
 
+  /// Request timeout in milliseconds. Set to 0 to disable. Default: 30000.
+  final int timeout;
+
   CocobaseConfig({
     required this.apiKey,
     this.projectId,
     this.baseUrl,
     this.authStore,
+    this.timeout = 30000,
   });
 }
 
 // Utils
-const String DEFAULT_BASEURL = 'https://api.cocobase.buzz';
+const String DEFAULT_BASEURL = 'https://api.cocobase.cc';
 
 /// Main Cocobase client for interacting with the Cocobase backend API.
 ///
@@ -93,11 +99,14 @@ class Cocobase {
       apiKey = config.apiKey,
       projectId = config.projectId,
       config = config {
+    final timeoutDuration = config.timeout > 0
+        ? Duration(milliseconds: config.timeout)
+        : const Duration(seconds: 300);
     _dio = Dio(
       BaseOptions(
         baseUrl: baseURL,
-        connectTimeout: const Duration(seconds: 20),
-        receiveTimeout: const Duration(seconds: 20),
+        connectTimeout: timeoutDuration,
+        receiveTimeout: timeoutDuration,
         headers: {'Content-Type': 'application/json'},
       ),
     );
@@ -243,6 +252,7 @@ class Cocobase {
     bool useDataKey = true,
   }) async {
     final data = useDataKey ? {'data': body} : body;
+    final url = '$baseURL$path';
 
     try {
       Response response;
@@ -266,18 +276,18 @@ class Cocobase {
 
       return response.data as T;
     } on DioException catch (e) {
-      final errorMessage = {
-        'statusCode': e.response?.statusCode ?? 0,
-        'url': '$baseURL$path',
-        'method': method,
-        'error': e.response?.data ?? e.message,
-        'suggestions': _getErrorSuggestion(e.response?.statusCode ?? 0, method),
-      };
-
-      throw Exception('Request failed:\n${jsonEncode(errorMessage)}');
-    } catch (error) {
-      throw Exception(
-        'Unexpected error during $method request to $baseURL$path: $error',
+      if (e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout) {
+        throw TimeoutError(url: url, method: method);
+      }
+      final statusCode = e.response?.statusCode ?? 0;
+      throw createHttpError(
+        statusCode: statusCode,
+        url: url,
+        method: method,
+        detail: e.response?.data ?? e.message,
+        suggestion: _getErrorSuggestion(statusCode, method),
       );
     }
   }
@@ -292,9 +302,12 @@ class Cocobase {
         return 'The requested resource was not found. Verify the path and ID are correct';
       case 405:
         return 'The $method method is not allowed for this endpoint. Check the API documentation for supported methods';
+      case 422:
+        return 'Request body is invalid. Check the fields you are sending';
       case 429:
         return 'You\'ve exceeded the rate limit. Please wait before making more requests';
       default:
+        if (status >= 500) return 'Server error. Try again later';
         return 'Check the API documentation and verify your request format';
     }
   }
@@ -746,6 +759,196 @@ class Cocobase {
     final path = '/collections/$collection/export?$queryStr';
     final response = await _request('GET', path);
     return response;
+  }
+
+  // ============================================================================
+  // LIVE QUERIES — onSnapshot
+  // ============================================================================
+
+  /// Subscribe to a collection and receive live updates.
+  ///
+  /// Fires immediately with the current data, then again whenever a document
+  /// is created, updated, or deleted. Returns a cancel function — call it
+  /// to stop listening and close the WebSocket.
+  ///
+  /// Example (Flutter widget):
+  /// ```dart
+  /// late VoidCallback _unsub;
+  ///
+  /// @override
+  /// void initState() {
+  ///   super.initState();
+  ///   _unsub = db.onSnapshot<Post>(
+  ///     'posts',
+  ///     queryBuilder: QueryBuilder().orderByDesc('created_at').limit(20),
+  ///     onData: (posts) => setState(() => _posts = posts),
+  ///     converter: Post.fromJson,
+  ///   );
+  /// }
+  ///
+  /// @override
+  /// void dispose() {
+  ///   _unsub();
+  ///   super.dispose();
+  /// }
+  /// ```
+  VoidCallback onSnapshot<T>(
+    String collection, {
+    QueryBuilder? queryBuilder,
+    Map<String, dynamic>? filters,
+    T Function(Map<String, dynamic>)? converter,
+    required void Function(List<Document<T>> docs) onData,
+    void Function(CocobaseError error)? onError,
+  }) {
+    Future<void> refresh() async {
+      try {
+        final docs = await listDocuments<T>(
+          collection,
+          queryBuilder: queryBuilder,
+          filters: filters,
+          converter: converter,
+        );
+        onData(docs);
+      } on CocobaseError catch (e) {
+        onError?.call(e);
+      }
+    }
+
+    // Fire immediately
+    refresh();
+
+    // Watch for changes via WebSocket
+    final watcher = realtime.collection(collection);
+    watcher.onCreate((_) => refresh());
+    watcher.onUpdate((_) => refresh());
+    watcher.onDelete((_) => refresh());
+    watcher.connect();
+
+    return () => watcher.disconnect();
+  }
+
+  // ============================================================================
+  // PAGINATION HELPER
+  // ============================================================================
+
+  /// Create a stateful paginator for a collection.
+  ///
+  /// Tracks page position and fetches pages on demand.
+  ///
+  /// Example:
+  /// ```dart
+  /// final pager = db.paginate<Post>('posts',
+  ///   queryBuilder: QueryBuilder().orderByDesc('created_at'),
+  ///   pageSize: 20,
+  ///   converter: Post.fromJson,
+  /// );
+  ///
+  /// // First page
+  /// final page = await pager.nextPage();
+  /// print(page.data);     // List<Document<Post>>
+  /// print(page.hasMore);  // true/false
+  ///
+  /// // Next page
+  /// final page2 = await pager.nextPage();
+  ///
+  /// // Go back
+  /// await pager.prevPage();
+  ///
+  /// // Jump
+  /// await pager.goToPage(3);
+  ///
+  /// // Reset
+  /// pager.reset();
+  /// ```
+  Paginator<T> paginate<T>(
+    String collection, {
+    QueryBuilder? queryBuilder,
+    Map<String, dynamic>? filters,
+    T Function(Map<String, dynamic>)? converter,
+    int pageSize = 20,
+  }) {
+    return Paginator<T>(
+      fetchPage: (offset) => listDocuments<T>(
+        collection,
+        queryBuilder: (queryBuilder ?? QueryBuilder())
+            .limit(pageSize + 1)
+            .offset(offset),
+        filters: filters,
+        converter: converter,
+      ),
+      pageSize: pageSize,
+    );
+  }
+}
+
+// ============================================================================
+// PAGINATOR
+// ============================================================================
+
+/// A page of results returned by [Paginator].
+class Page<T> {
+  final List<Document<T>> data;
+  final bool hasMore;
+  final int page;
+  final int pageSize;
+  final int offset;
+
+  const Page({
+    required this.data,
+    required this.hasMore,
+    required this.page,
+    required this.pageSize,
+    required this.offset,
+  });
+}
+
+/// Stateful paginator returned by [Cocobase.paginate].
+class Paginator<T> {
+  final Future<List<Document<T>>> Function(int offset) _fetchPage;
+  final int pageSize;
+
+  int _currentPage = -1;
+  bool _hasMore = true;
+
+  Paginator({
+    required Future<List<Document<T>>> Function(int offset) fetchPage,
+    required this.pageSize,
+  }) : _fetchPage = fetchPage;
+
+  /// Whether the last fetched page has more after it.
+  bool get hasMore => _hasMore;
+
+  /// Current 0-based page index. -1 before first fetch.
+  int get currentPage => _currentPage;
+
+  Future<Page<T>> _fetch(int pageIndex) async {
+    final offset = pageIndex * pageSize;
+    final raw = await _fetchPage(offset);
+    _hasMore = raw.length > pageSize;
+    final data = _hasMore ? raw.sublist(0, pageSize) : raw;
+    _currentPage = pageIndex;
+    return Page<T>(
+      data: data,
+      hasMore: _hasMore,
+      page: pageIndex,
+      pageSize: pageSize,
+      offset: offset,
+    );
+  }
+
+  /// Fetch the next page.
+  Future<Page<T>> nextPage() => _fetch(_currentPage + 1);
+
+  /// Fetch the previous page. Clamps to page 0.
+  Future<Page<T>> prevPage() => _fetch(_currentPage > 0 ? _currentPage - 1 : 0);
+
+  /// Jump to an arbitrary 0-based page index.
+  Future<Page<T>> goToPage(int pageIndex) => _fetch(pageIndex);
+
+  /// Reset position without fetching.
+  void reset() {
+    _currentPage = -1;
+    _hasMore = true;
   }
 }
 

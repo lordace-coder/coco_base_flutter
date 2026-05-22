@@ -1,10 +1,10 @@
 name: coco_base_flutter
-description: "The official Dart SDK for CocoBase"
-version: 1.1.0
+description: "The official Dart/Flutter SDK for CocoBase — BaaS with auth, realtime, storage, cloud functions and more."
+version: 1.2.0
 homepage: https://github.com/lordace-coder/coco_base_flutter
 repository: https://github.com/lordace-coder/coco_base_flutter
 issue_tracker: https://github.com/lordace-coder/coco_base_flutter/issues
-documentation: https://docs.cocobase.buzz
+documentation: https://docs.cocobase.cc
 
 
 environment:

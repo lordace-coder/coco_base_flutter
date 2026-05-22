@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:coco_base_flutter/coco_base_flutter.dart';
+import 'package:coco_base_flutter/errors.dart';
 import 'package:dio/dio.dart';
 import 'package:coco_base_flutter/models.dart';
 import 'package:coco_base_flutter/query.dart';
@@ -63,6 +64,8 @@ class AuthHandler {
   String? _token;
   AppUser? _user;
   AuthCallbacks _callbacks = AuthCallbacks();
+  final _authStateListeners =
+      <void Function(AppUser? user, String? token)>[];
 
   AuthHandler({
     required this.baseURL,
@@ -111,6 +114,34 @@ class AuthHandler {
     _callbacks = AuthCallbacks();
   }
 
+  /// Subscribe to auth state changes.
+  ///
+  /// Fires whenever the user logs in, logs out, or [initAuth] completes.
+  /// Returns an unsubscribe function — call it to stop listening.
+  ///
+  /// ```dart
+  /// final unsub = db.auth.onAuthStateChange((user, token) {
+  ///   if (user != null) showHome();
+  ///   else showLogin();
+  /// });
+  ///
+  /// // cleanup
+  /// unsub();
+  /// ```
+  VoidCallback onAuthStateChange(
+    void Function(AppUser? user, String? token) callback,
+  ) {
+    _authStateListeners.add(callback);
+    return () => _authStateListeners.remove(callback);
+  }
+
+  void _fireAuthStateChange() {
+    _callbacks.onAuthStateChange?.call(_user, _token);
+    for (final cb in List.of(_authStateListeners)) {
+      cb(_user, _token);
+    }
+  }
+
   /// Get the current authentication token
   String? getToken() => _token;
 
@@ -139,6 +170,7 @@ class AuthHandler {
     bool useDataKey = true,
   }) async {
     final data = useDataKey ? {'data': body} : body;
+    final url = '$baseURL$path';
 
     try {
       Response response;
@@ -162,18 +194,18 @@ class AuthHandler {
 
       return response.data as T;
     } on DioException catch (e) {
-      final errorMessage = {
-        'statusCode': e.response?.statusCode ?? 0,
-        'url': '$baseURL$path',
-        'method': method,
-        'error': e.response?.data ?? e.message,
-        'suggestions': _getErrorSuggestion(e.response?.statusCode ?? 0, method),
-      };
-
-      throw Exception('Request failed:\n${jsonEncode(errorMessage)}');
-    } catch (error) {
-      throw Exception(
-        'Unexpected error during $method request to $baseURL$path: $error',
+      if (e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout) {
+        throw TimeoutError(url: url, method: method);
+      }
+      final statusCode = e.response?.statusCode ?? 0;
+      throw createHttpError(
+        statusCode: statusCode,
+        url: url,
+        method: method,
+        detail: e.response?.data ?? e.message,
+        suggestion: _getErrorSuggestion(statusCode, method),
       );
     }
   }
@@ -189,44 +221,59 @@ class AuthHandler {
         return 'The requested resource was not found. Verify the path and ID are correct';
       case 405:
         return 'The $method method is not allowed for this endpoint. Check the API documentation for supported methods';
+      case 422:
+        return 'Request body is invalid. Check the fields you are sending';
       case 429:
         return "You've exceeded the rate limit. Please wait before making more requests";
       default:
+        if (status >= 500) return 'Server error. Try again later';
         return 'Check the API documentation and verify your request format';
     }
   }
 
   /// Initialize authentication by restoring the session from storage.
-  /// Call this method when your application loads to restore user sessions.
+  ///
+  /// Returns `true` if authenticated. Safe to call on every app start —
+  /// it will not log the user out on network errors or server downtime,
+  /// only on explicit auth rejections (401/403).
   ///
   /// Example:
   /// ```dart
-  /// await db.auth.initAuth();
-  /// if (db.auth.isAuthenticated()) {
-  ///   print('User is logged in: ${db.auth.getUser()?.email}');
+  /// final isAuthenticated = await db.auth.initAuth();
+  /// if (isAuthenticated) {
+  ///   print('Logged in as: ${db.auth.getUser()?.email}');
   /// }
   /// ```
-  Future<void> initAuth() async {
+  Future<bool> initAuth() async {
     final token = await authStore?.getToken();
 
-    if (token != null && token.isNotEmpty) {
-      _token = token;
-
-      // Try to fetch current user
-      try {
-        await getCurrentUser();
-      } catch (e) {
-        // Token might be invalid, clear it
-        _token = null;
-        await authStore?.setToken('');
-      }
-    } else {
+    if (token == null || token.isEmpty) {
       _token = null;
       _user = null;
+      _fireAuthStateChange();
+      return false;
     }
 
-    // Trigger auth state change callback
-    _callbacks.onAuthStateChange?.call(_user, _token);
+    _token = token;
+
+    try {
+      await getCurrentUser();
+    } catch (e) {
+      // Only revoke the session when the server explicitly rejects the token.
+      // Network errors, timeouts, and 5xx do NOT mean the token is invalid.
+      if (e is UnauthorizedError || e is ForbiddenError) {
+        _token = null;
+        _user = null;
+        await authStore?.setToken('');
+        _fireAuthStateChange();
+        return false;
+      }
+      // For all other errors (network, timeout, 5xx): keep token, user may be
+      // null until the next successful getCurrentUser() call.
+    }
+
+    _fireAuthStateChange();
+    return _token != null;
   }
 
   /// Authenticate a user with email and password
@@ -481,10 +528,9 @@ class AuthHandler {
     _user = null;
     await authStore?.setToken('');
 
-    // Trigger logout callback
     _callbacks.onLogout?.call();
-    // Also trigger token change callback with null
     _callbacks.onTokenChange?.call(null);
+    _fireAuthStateChange();
   }
 
   /// Check if a user is currently authenticated

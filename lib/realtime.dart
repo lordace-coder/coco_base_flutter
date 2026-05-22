@@ -16,67 +16,59 @@ class ReconnectingWebSocket {
   final int _maxReconnectDelay = 30000;
   Timer? _pingTimer;
   Timer? _reconnectTimer;
-  bool _shouldReconnect = true;
+  bool _closed = false; // prevents reconnect after explicit close()
+  bool _hasConnectedOnce = false;
   void Function(MessageEvent)? _onMessage;
+  void Function()? _onReconnect;
 
   ReconnectingWebSocket(this.url, this.authData);
 
   void connect() {
+    if (_closed) return;
     try {
       _channel = WebSocketChannel.connect(Uri.parse(url));
 
-      // Send auth data on connection
       _channel!.sink.add(jsonEncode(authData));
-
-      // Reset reconnect delay on successful connection
       _reconnectDelay = 1000;
 
-      // Start ping/pong interval (every 30 seconds)
       _pingTimer?.cancel();
       _pingTimer = Timer.periodic(const Duration(seconds: 30), (timer) {
-        if (_channel != null) {
-          send({'type': 'ping'});
-        }
+        if (_channel != null) send({'type': 'ping'});
       });
 
-      // Listen to incoming messages
       _channel!.stream.listen(
         (message) {
-          if (_onMessage != null) {
-            _onMessage!(MessageEvent(data: message));
+          if (!_hasConnectedOnce) {
+            _hasConnectedOnce = true;
           }
+          _onMessage?.call(MessageEvent(data: message));
         },
-        onError: (error) {
-          _handleDisconnect();
-        },
-        onDone: () {
-          _handleDisconnect();
-        },
+        onError: (_) => _handleDisconnect(),
+        onDone: () => _handleDisconnect(),
       );
-    } catch (e) {
+    } catch (_) {
       _handleDisconnect();
     }
   }
 
   void _handleDisconnect() {
     _pingTimer?.cancel();
+    if (_closed) return;
 
-    if (_shouldReconnect) {
-      _reconnectTimer?.cancel();
-      _reconnectTimer = Timer(Duration(milliseconds: _reconnectDelay), () {
-        _reconnectDelay = (_reconnectDelay * 2).clamp(0, _maxReconnectDelay);
-        connect();
-      });
-    }
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(Duration(milliseconds: _reconnectDelay), () {
+      if (_closed) return;
+      _reconnectDelay = (_reconnectDelay * 2).clamp(0, _maxReconnectDelay);
+      if (_hasConnectedOnce) _onReconnect?.call();
+      connect();
+    });
   }
 
   void send(Map<String, dynamic> message) {
     if (_channel != null) {
       try {
         _channel!.sink.add(jsonEncode(message));
-      } catch (e) {
-        // Channel might be closed
-      }
+      } catch (_) {}
     }
   }
 
@@ -84,8 +76,12 @@ class ReconnectingWebSocket {
     _onMessage = callback;
   }
 
+  void onReconnect(void Function() callback) {
+    _onReconnect = callback;
+  }
+
   void close() {
-    _shouldReconnect = false;
+    _closed = true;
     _pingTimer?.cancel();
     _reconnectTimer?.cancel();
     _channel?.sink.close(status.goingAway);
@@ -135,12 +131,13 @@ class CollectionWatcher {
   Listener? _onDelete;
   Listener? _onError;
   Listener? _onClose;
+  void Function()? _onReconnect;
 
   CollectionWatcher(
     String collectionName,
     this.apiKey, {
     this.filters,
-    String baseURL = 'https://api.cocobase.buzz',
+    String baseURL = 'https://api.cocobase.cc',
   }) : url = '${baseURL.replaceAll(RegExp(r'^http'), 'ws')}/realtime/collections/$collectionName';
 
   /// Connect to the collection WebSocket
@@ -150,6 +147,7 @@ class CollectionWatcher {
       if (filters != null) 'filters': filters,
     });
 
+    _reconnecting!.onReconnect(() => _onReconnect?.call());
     _reconnecting!.connect();
     _reconnecting!.onMessage((ev) {
       try {
@@ -208,6 +206,11 @@ class CollectionWatcher {
     _onClose = callback;
   }
 
+  /// Called when the WebSocket reconnects after a dropped connection.
+  void onReconnect(void Function() callback) {
+    _onReconnect = callback;
+  }
+
   /// Disconnect from the WebSocket
   void disconnect() {
     _onClose?.call({});
@@ -249,7 +252,7 @@ class ProjectBroadcast {
     this.apiKey, {
     this.userId,
     this.userName,
-    String baseURL = 'https://api.cocobase.buzz',
+    String baseURL = 'https://api.cocobase.cc',
   }) : url = '${baseURL.replaceAll(RegExp(r'^http'), 'ws')}/realtime/broadcast';
 
   /// Connect to the broadcast WebSocket
@@ -338,7 +341,7 @@ class RoomChat {
     this.apiKey, {
     this.userId,
     this.userName,
-    String baseURL = 'https://api.cocobase.buzz',
+    String baseURL = 'https://api.cocobase.cc',
   }) : url = '${baseURL.replaceAll(RegExp(r'^http'), 'ws')}/realtime/rooms/$roomId';
 
   /// Create a new room
@@ -405,7 +408,7 @@ class RoomChat {
 /// ```
 Future<List<dynamic>> listRooms(
   String apiKey, {
-  String baseURL = 'https://api.cocobase.buzz',
+  String baseURL = 'https://api.cocobase.cc',
 }) async {
   final response = await Future(() async {
     final uri = Uri.parse('$baseURL/realtime/rooms');

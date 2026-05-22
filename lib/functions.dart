@@ -1,7 +1,6 @@
-import 'dart:convert';
 import 'package:dio/dio.dart';
 
-const String CLOUD_BASEURL = 'https://cloud.cocobase.buzz';
+const String CLOUD_BASEURL = 'https://cloud.cocobase.cc';
 
 /// HTTP methods supported for cloud function execution
 enum FunctionMethod {
